@@ -1,0 +1,6 @@
+{
+  "name": "Strict Streak Heatmap",
+  "description": "Hardcore configurable streak heatmap add-on and live Anki simulator with daily card, study-time, retention, and deck quota rules.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
