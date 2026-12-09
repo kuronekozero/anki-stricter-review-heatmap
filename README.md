@@ -28,7 +28,7 @@ This allows you to create a streak system that reflects the amount of effort you
 
 Configure your daily requirements, streak conditions, deck exclusions, and calendar preferences through the settings menu.
 
-<img src="https://raw.githubusercontent.com/kuronekozero/anki-stricter-review-heatmap/refs/heads/main/screenshots/settings.png" alt="Stricter Review Heatmap — Settings" width="65%">
+<img src="https://raw.githubusercontent.com/kuronekozero/anki-stricter-review-heatmap/refs/heads/main/screenshots/settings_new.png" alt="Stricter Review Heatmap — Settings" width="65%">
 
 ## Appearance & Customization
 
