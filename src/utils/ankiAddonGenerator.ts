@@ -5,7 +5,7 @@ export interface AddonPackageFile {
   description: string;
 }
 
-export const ADDON_VERSION = '1.0.0';
+export const ADDON_VERSION = '1.1.0';
 
 export function generateAddonFiles(): AddonPackageFile[] {
   const manifestJson = JSON.stringify(
@@ -24,6 +24,7 @@ export function generateAddonFiles(): AddonPackageFile[] {
 
   const configJson = JSON.stringify(
     {
+      require_all_cards_finished: false,
       enable_min_cards: true,
       min_cards: 100,
       enable_min_minutes: true,
@@ -36,12 +37,13 @@ export function generateAddonFiles(): AddonPackageFile[] {
       rollover_hour: 4,
       excluded_deck_names: [],
       calendar_view: 'continuous',
-      color_palette: 'flame',
+      show_in_deck_overview: true,
+      color_palette: 'emerald',
       custom_colors: {
-        level1: '#fde68a',
-        level2: '#f97316',
-        level3: '#dc2626',
-        level4: '#7f1d1d',
+        level1: '#bbf7d0',
+        level2: '#34d399',
+        level3: '#059669',
+        level4: '#064e3b',
         missed: '#d0d0d0',
       },
       color_grade_mode: 'auto',
@@ -56,15 +58,23 @@ export function generateAddonFiles(): AddonPackageFile[] {
 
   const configMd = `# Stricter Review Heatmap (${ADDON_VERSION})
 
-Strict daily goals for your Anki streak (minimum cards, study minutes, accuracy, and new cards).
-Supports deck exclusion, continuous or monthly-blocks view, smooth year transitions, custom color themes, and Restore Defaults.
+Strict daily goals for your Anki streak (finish all remaining cards today, minimum cards, study minutes, accuracy, and new cards).
+Supports deck exclusion, deck overview heatmap, continuous or 9-month blocks view, smooth transitions, custom color themes (Emerald default), and Restore Defaults.
 Click the Settings icon on the top-right of the heatmap or open **Tools -> Stricter Review Heatmap Settings...**.
+Source code (MIT License): https://github.com/kuronekozero/anki-stricter-review-heatmap
 `;
 
   const streakEnginePy = `from __future__ import annotations
 
 import datetime as dt
-from typing import Any, Dict, List, Tuple
+import json
+import os
+from typing import Any, Dict, List, Optional, Tuple
+
+
+ADDON_DIR = os.path.dirname(os.path.abspath(__file__))
+USER_FILES_DIR = os.path.join(ADDON_DIR, "user_files")
+COMPLETION_STATE_PATH = os.path.join(USER_FILES_DIR, "daily_completion_state.json")
 
 
 BUILTIN_THEMES: Dict[str, Dict[str, str]] = {
@@ -125,9 +135,9 @@ LEGACY_PALE_MISSED = {
 
 
 def resolve_theme_colors(cfg: Dict[str, Any]) -> Dict[str, str]:
-    palette = str(cfg.get("color_palette", "flame"))
+    palette = str(cfg.get("color_palette", "emerald"))
     if palette == "custom" and isinstance(cfg.get("custom_colors"), dict):
-        base = dict(BUILTIN_THEMES["flame"])
+        base = dict(BUILTIN_THEMES["emerald"])
         for k in ("level1", "level2", "level3", "level4", "missed"):
             if cfg["custom_colors"].get(k):
                 val = str(cfg["custom_colors"][k])
@@ -135,7 +145,7 @@ def resolve_theme_colors(cfg: Dict[str, Any]) -> Dict[str, str]:
                     val = "#d0d0d0"
                 base[k] = val
         return base
-    return BUILTIN_THEMES.get(palette, BUILTIN_THEMES["flame"])
+    return BUILTIN_THEMES.get(palette, BUILTIN_THEMES["emerald"])
 
 
 def evaluate_day(
@@ -144,7 +154,11 @@ def evaluate_day(
     retention_pct: float,
     new_cards: int,
     config: Dict[str, Any],
+    all_cards_finished: Optional[bool] = None,
+    remaining_due: Optional[int] = None,
 ) -> Tuple[bool, List[str]]:
+    req_all_finished = bool(config.get("require_all_cards_finished", False))
+
     use_cards = bool(config.get("enable_min_cards", True))
     min_cards = int(config.get("min_cards", 100) or 0) if use_cards else 0
 
@@ -177,6 +191,13 @@ def evaluate_day(
     retention_ok = (min_retention <= 0) or (cards > 0 and retention_pct >= min_retention)
     new_ok = (req_new <= 0) or (new_cards >= req_new)
 
+    if not req_all_finished:
+        all_done_ok = True
+    elif all_cards_finished is None:
+        all_done_ok = True
+    else:
+        all_done_ok = bool(all_cards_finished) and (cards > 0 or minutes > 0)
+
     reasons: List[str] = []
     if cards > 0 or minutes > 0:
         if has_cards and not cards_ok and (rule_mode == "and" or not mins_ok):
@@ -187,8 +208,13 @@ def evaluate_day(
             reasons.append(f"{retention_pct:.0f}%/{min_retention:.0f}% acc")
         if not new_ok:
             reasons.append(f"{new_cards}/{req_new} new")
+        if req_all_finished and not all_done_ok:
+            if remaining_due is not None and remaining_due > 0:
+                reasons.append(f"{remaining_due} due left")
+            else:
+                reasons.append("unfinished cards")
 
-    return (core_ok and retention_ok and new_ok), reasons
+    return (core_ok and retention_ok and new_ok and all_done_ok), reasons
 
 
 def compute_intensity(value: float, reference_peak: float) -> int:
@@ -209,6 +235,8 @@ def compute_strict_summary(
     daily_rows: List[Dict[str, Any]],
     today_iso: str,
     config: Dict[str, Any],
+    remaining_due_today: Optional[int] = None,
+    completion_map: Optional[Dict[str, bool]] = None,
 ) -> Dict[str, Any]:
     grade_mode = str(config.get("color_grade_mode", "auto"))
     grade_metric = str(config.get("grade_metric", "cards"))
@@ -226,6 +254,7 @@ def compute_strict_summary(
         ref_peak = fixed_peak
 
     evaluated: List[Dict[str, Any]] = []
+    comp_lookup = completion_map or {}
 
     for row in sorted(daily_rows, key=lambda r: r["date"]):
         date_str = row["date"]
@@ -243,7 +272,25 @@ def compute_strict_summary(
             })
             continue
 
-        passed, reasons = evaluate_day(cards, minutes, retention, new_cards, config)
+        if date_str == today_iso and remaining_due_today is not None:
+            all_finished_flag: Optional[bool] = (remaining_due_today == 0)
+            day_remaining_due: Optional[int] = remaining_due_today
+        elif date_str in comp_lookup:
+            all_finished_flag = bool(comp_lookup[date_str])
+            day_remaining_due = None
+        else:
+            all_finished_flag = None
+            day_remaining_due = None
+
+        passed, reasons = evaluate_day(
+            cards,
+            minutes,
+            retention,
+            new_cards,
+            config,
+            all_cards_finished=all_finished_flag,
+            remaining_due=day_remaining_due,
+        )
         if passed:
             status = "qualified"
         else:
@@ -314,7 +361,166 @@ def compute_strict_summary(
     }
 
 
-def query_anki_revlog(col: Any, config: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], str]:
+def _is_excluded_name(deck_name: str, excluded_names: List[str]) -> bool:
+    return any(deck_name == ex or deck_name.startswith(ex + "::") for ex in excluded_names)
+
+
+def _matching_deck_ids(col: Any, names: List[str]) -> List[int]:
+    ids: List[int] = []
+    for did_obj in col.decks.all_names_and_ids():
+        dname = str(did_obj.name)
+        if _is_excluded_name(dname, names):
+            ids.append(int(did_obj.id))
+    return ids
+
+
+def _node_due_total(node: Any) -> int:
+    return (
+        int(getattr(node, "new_count", 0) or 0)
+        + int(getattr(node, "learn_count", 0) or 0)
+        + int(getattr(node, "review_count", 0) or 0)
+    )
+
+
+def _has_excluded_descendant(
+    node: Any,
+    excluded_names: List[str],
+    id_to_name: Dict[int, str],
+) -> bool:
+    for child in (getattr(node, "children", None) or ()):
+        cdid = int(getattr(child, "deck_id", 0) or 0)
+        cname = id_to_name.get(cdid, "")
+        if (cname and _is_excluded_name(cname, excluded_names)) or _has_excluded_descendant(
+            child, excluded_names, id_to_name
+        ):
+            return True
+    return False
+
+
+def _subtree_due_excluding(
+    node: Any,
+    excluded_names: List[str],
+    id_to_name: Dict[int, str],
+) -> int:
+    did = int(getattr(node, "deck_id", 0) or 0)
+    dname = id_to_name.get(did, "")
+    if dname and _is_excluded_name(dname, excluded_names):
+        return 0
+
+    total = _node_due_total(node)
+    children = list(getattr(node, "children", None) or ())
+    if not children or not _has_excluded_descendant(node, excluded_names, id_to_name):
+        return total
+
+    raw_children_sum = sum(_node_due_total(c) for c in children)
+    direct_cards = max(0, total - raw_children_sum)
+    included_children_sum = sum(
+        _subtree_due_excluding(c, excluded_names, id_to_name) for c in children
+    )
+    return direct_cards + included_children_sum
+
+
+def _find_node_by_name(
+    node: Any,
+    target_deck_name: str,
+    id_to_name: Dict[int, str],
+) -> Any:
+    did = int(getattr(node, "deck_id", 0) or 0)
+    if did and id_to_name.get(did, "") == target_deck_name:
+        return node
+    for child in (getattr(node, "children", None) or ()):
+        found = _find_node_by_name(child, target_deck_name, id_to_name)
+        if found is not None:
+            return found
+    return None
+
+
+def get_remaining_due_today(
+    col: Any,
+    config: Dict[str, Any],
+    target_deck_name: Optional[str] = None,
+) -> Optional[int]:
+    try:
+        tree = col.sched.deck_due_tree()
+        if tree is None:
+            return None
+        id_to_name = {
+            int(d.id): str(d.name) for d in col.decks.all_names_and_ids()
+        }
+        if target_deck_name:
+            target_node = _find_node_by_name(tree, target_deck_name, id_to_name)
+            return _node_due_total(target_node) if target_node is not None else 0
+
+        excluded_names = [
+            str(n) for n in (config.get("excluded_deck_names") or []) if n
+        ]
+        if not excluded_names:
+            return _node_due_total(tree)
+        return _subtree_due_excluding(tree, excluded_names, id_to_name)
+    except Exception:
+        return None
+
+
+def _completion_scope_key(
+    config: Dict[str, Any],
+    target_deck_name: Optional[str] = None,
+) -> str:
+    if target_deck_name:
+        return f"deck::{target_deck_name}"
+    excluded_names = sorted(
+        {str(n) for n in (config.get("excluded_deck_names") or []) if n}
+    )
+    return "main::" + "|".join(excluded_names)
+
+
+def update_completion_state(
+    scope_key: str,
+    today_iso: str,
+    remaining_due: Optional[int],
+    studied_cards_today: int,
+) -> Dict[str, bool]:
+    payload: Dict[str, Any] = {}
+    try:
+        if os.path.exists(COMPLETION_STATE_PATH):
+            with open(COMPLETION_STATE_PATH, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    payload = loaded
+    except Exception:
+        payload = {}
+
+    scopes = payload.setdefault("scopes", {})
+    if not isinstance(scopes, dict):
+        scopes = {}
+        payload["scopes"] = scopes
+
+    scope_data = scopes.setdefault(scope_key, {})
+    if not isinstance(scope_data, dict):
+        scope_data = {}
+        scopes[scope_key] = scope_data
+
+    days_map = scope_data.setdefault("days", {})
+    if not isinstance(days_map, dict):
+        days_map = {}
+        scope_data["days"] = days_map
+
+    if remaining_due is not None:
+        days_map[today_iso] = bool(remaining_due == 0 and studied_cards_today > 0)
+        try:
+            os.makedirs(USER_FILES_DIR, exist_ok=True)
+            with open(COMPLETION_STATE_PATH, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+        except Exception:
+            pass
+
+    return {str(k): bool(v) for k, v in days_map.items()}
+
+
+def query_anki_revlog(
+    col: Any,
+    config: Dict[str, Any],
+    target_deck_name: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], str, Optional[int], Dict[str, bool]]:
     rollover = int(config.get("rollover_hour", 4) or 4)
     shift_seconds = rollover * 3600
     today_dt = dt.datetime.now() - dt.timedelta(seconds=shift_seconds)
@@ -322,18 +528,22 @@ def query_anki_revlog(col: Any, config: Dict[str, Any]) -> Tuple[List[Dict[str, 
     current_year = today_dt.year
 
     deck_filter_sql = ""
-    excluded_names: List[str] = [
-        str(n) for n in (config.get("excluded_deck_names") or []) if n
-    ]
-    if excluded_names:
-        excluded_ids: List[int] = []
-        for did_obj in col.decks.all_names_and_ids():
-            dname = str(did_obj.name)
-            if any(dname == ex or dname.startswith(ex + "::") for ex in excluded_names):
-                excluded_ids.append(int(did_obj.id))
-        if excluded_ids:
-            joined = ",".join(str(d) for d in excluded_ids)
-            deck_filter_sql = f" WHERE (c.did IS NULL OR c.did NOT IN ({joined}))"
+    if target_deck_name:
+        target_ids = _matching_deck_ids(col, [target_deck_name])
+        if target_ids:
+            joined = ",".join(str(d) for d in target_ids)
+            deck_filter_sql = f" WHERE c.did IN ({joined})"
+        else:
+            deck_filter_sql = " WHERE 1 = 0"
+    else:
+        excluded_names: List[str] = [
+            str(n) for n in (config.get("excluded_deck_names") or []) if n
+        ]
+        if excluded_names:
+            excluded_ids = _matching_deck_ids(col, excluded_names)
+            if excluded_ids:
+                joined = ",".join(str(d) for d in excluded_ids)
+                deck_filter_sql = f" WHERE (c.did IS NULL OR c.did NOT IN ({joined}))"
 
     sql = f"""
         SELECT
@@ -390,7 +600,12 @@ def query_anki_revlog(col: Any, config: Dict[str, Any]) -> Tuple[List[Dict[str, 
         )
         cursor += dt.timedelta(days=1)
 
-    return dense, today_iso
+    remaining_due = get_remaining_due_today(col, config, target_deck_name=target_deck_name)
+    today_cards = int(by_date.get(today_iso, {}).get("cards", 0) or 0)
+    scope_key = _completion_scope_key(config, target_deck_name=target_deck_name)
+    completion_map = update_completion_state(scope_key, today_iso, remaining_due, today_cards)
+
+    return dense, today_iso, remaining_due, completion_map
 `;
 
   const settingsDialogPy = `from __future__ import annotations
@@ -422,6 +637,7 @@ from .streak_engine import BUILTIN_THEMES, resolve_theme_colors
 
 
 DEFAULT_DIALOG_CFG: Dict[str, object] = {
+    "require_all_cards_finished": False,
     "enable_min_cards": True,
     "min_cards": 100,
     "enable_min_minutes": True,
@@ -433,8 +649,9 @@ DEFAULT_DIALOG_CFG: Dict[str, object] = {
     "require_new_cards": 10,
     "excluded_deck_names": [],
     "calendar_view": "continuous",
-    "color_palette": "flame",
-    "custom_colors": dict(BUILTIN_THEMES["flame"]),
+    "show_in_deck_overview": True,
+    "color_palette": "emerald",
+    "custom_colors": dict(BUILTIN_THEMES["emerald"]),
     "color_grade_mode": "auto",
     "color_grade_peak": 650,
     "grade_metric": "cards",
@@ -509,6 +726,9 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
         rules_tab = QWidget()
         rules_outer = QVBoxLayout(rules_tab)
         rules_form = QFormLayout()
+
+        self.require_all_finished = QCheckBox("Count day only after every single card is finished")
+        rules_form.addRow(QLabel("Full completion:"), self.require_all_finished)
 
         self.enable_cards = QCheckBox("Require minimum cards per day")
         self.min_cards = QSpinBox()
@@ -627,19 +847,38 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
         self.monthly_blocks = QCheckBox("Show heatmap as monthly blocks")
         display_form.addRow(QLabel("Calendar view:"), self.monthly_blocks)
 
+        self.show_in_deck_overview = QCheckBox("Show heatmap in deck overview (tracks selected deck)")
+        display_form.addRow(QLabel("Deck view:"), self.show_in_deck_overview)
+
         self.show_today_inline = QCheckBox("Show compact today-goal indicator")
         display_form.addRow(QLabel("Today status:"), self.show_today_inline)
 
         tabs.addTab(display_tab, "Display")
 
-        version_group = QGroupBox("Version")
-        version_row = QHBoxLayout(version_group)
+        about_group = QGroupBox("About")
+        about_layout = QVBoxLayout(about_group)
+
+        version_row = QHBoxLayout()
         version_row.addWidget(QLabel("Stricter Review Heatmap"))
         version_row.addStretch(1)
-        version_lbl = QLabel("v1.0.0")
+        version_lbl = QLabel("v${ADDON_VERSION}")
         version_lbl.setStyleSheet("font-weight: 600;")
         version_row.addWidget(version_lbl)
-        root.addWidget(version_group)
+        about_layout.addLayout(version_row)
+
+        meta_row = QHBoxLayout()
+        meta_row.addWidget(QLabel("License: MIT"))
+        meta_row.addStretch(1)
+        github_link = QLabel(
+            '<a href="https://github.com/kuronekozero/anki-stricter-review-heatmap">'
+            'GitHub Source Code</a>'
+        )
+        github_link.setToolTip("https://github.com/kuronekozero/anki-stricter-review-heatmap")
+        github_link.setOpenExternalLinks(True)
+        meta_row.addWidget(github_link)
+        about_layout.addLayout(meta_row)
+
+        root.addWidget(about_group)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.RestoreDefaults
@@ -656,6 +895,7 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
         self._load_config(cfg)
 
     def _load_config(self, cfg: Dict[str, object]) -> None:
+        self.require_all_finished.setChecked(bool(cfg.get("require_all_cards_finished", False)))
         self.enable_cards.setChecked(bool(cfg.get("enable_min_cards", True)))
         self.min_cards.setValue(int(cfg.get("min_cards", 100) or 100))
         self.enable_minutes.setChecked(bool(cfg.get("enable_min_minutes", True)))
@@ -670,7 +910,7 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
         for name in (cfg.get("excluded_deck_names") or []):
             self.excluded_list.addItem(str(name))
 
-        cur_pal = str(cfg.get("color_palette", "flame"))
+        cur_pal = str(cfg.get("color_palette", "emerald"))
         self.custom_colors = dict(resolve_theme_colors(cfg))
         pal_idx = self.theme_combo.findData(cur_pal)
         if pal_idx >= 0:
@@ -689,6 +929,7 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
             self.missed_style.setCurrentIndex(ms_idx)
 
         self.monthly_blocks.setChecked(str(cfg.get("calendar_view", "continuous")) == "months")
+        self.show_in_deck_overview.setChecked(bool(cfg.get("show_in_deck_overview", True)))
         self.show_today_inline.setChecked(bool(cfg.get("show_today_quota_inline", True)))
 
     def _restore_defaults(self) -> None:
@@ -742,6 +983,7 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
         ]
         return {
             **base_cfg,
+            "require_all_cards_finished": self.require_all_finished.isChecked(),
             "enable_min_cards": self.enable_cards.isChecked(),
             "min_cards": self.min_cards.value(),
             "enable_min_minutes": self.enable_minutes.isChecked(),
@@ -753,6 +995,7 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
             "require_new_cards": self.req_new.value(),
             "excluded_deck_names": excluded,
             "calendar_view": "months" if self.monthly_blocks.isChecked() else "continuous",
+            "show_in_deck_overview": self.show_in_deck_overview.isChecked(),
             "color_palette": self.theme_combo.currentData(),
             "custom_colors": dict(self.custom_colors),
             "color_grade_mode": self.grade_mode.currentData(),
@@ -766,7 +1009,7 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
   const initPy = `from __future__ import annotations
 
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from aqt import gui_hooks, mw
 from aqt.qt import QAction
@@ -779,7 +1022,11 @@ def _get_config() -> Dict[str, Any]:
     return mw.addonManager.getConfig(__name__) or {}
 
 
-def _render_widget_html(summary: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+def _render_widget_html(
+    summary: Dict[str, Any],
+    cfg: Dict[str, Any],
+    remaining_due_today: Optional[int] = None,
+) -> str:
     colors = resolve_theme_colors(cfg)
     days = summary["days"]
     today = summary["today"]
@@ -790,6 +1037,7 @@ def _render_widget_html(summary: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         missed_style = "muted"
     calendar_view = str(cfg.get("calendar_view", "continuous"))
     show_inline = bool(cfg.get("show_today_quota_inline", True))
+    req_all_finished = bool(cfg.get("require_all_cards_finished", False))
 
     use_cards = bool(cfg.get("enable_min_cards", True))
     min_cards = int(cfg.get("min_cards", 100) or 0) if use_cards else 0
@@ -819,11 +1067,19 @@ def _render_widget_html(summary: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     today_badge = ""
     if show_inline:
         badge_color = "#15803d" if today_ok else "#b91c1c"
-        badge_text = (
-            f"Today: {today['cards']} cards / {today['minutes']:.0f}m (Goal met)"
-            if today_ok
-            else f"Today: {today['cards']}/{min_cards} cards · {today['minutes']:.0f}/{min_mins}m"
-        )
+        if today_ok:
+            badge_text = f"Today: {today['cards']} cards / {today['minutes']:.0f}m (Goal met)"
+        else:
+            parts = []
+            if use_cards and min_cards > 0:
+                parts.append(f"{today['cards']}/{min_cards} cards")
+            else:
+                parts.append(f"{today['cards']} cards")
+            if use_mins and min_mins > 0:
+                parts.append(f"{today['minutes']:.0f}/{min_mins}m")
+            if req_all_finished and remaining_due_today is not None:
+                parts.append(f"{remaining_due_today} due left")
+            badge_text = "Today: " + " · ".join(parts)
         today_badge = f'<span class="srh-today-inline" style="color:{badge_color};">{badge_text}</span>'
 
     return f"""
@@ -832,7 +1088,7 @@ def _render_widget_html(summary: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         #stricter-review-heatmap-root.srh-wrap {{
           width: 634px;
           max-width: 100%;
-          margin: 42px auto 16px;
+          margin: 24px auto 16px;
           padding: 0;
           border: none;
           background: transparent;
@@ -1394,9 +1650,56 @@ def on_deck_browser_will_render_content(deck_browser: Any, content: Any) -> None
         return
 
     cfg = _get_config()
-    rows, today_iso = query_anki_revlog(mw.col, cfg)
-    summary = compute_strict_summary(rows, today_iso, cfg)
-    content.stats += _render_widget_html(summary, cfg)
+    rows, today_iso, remaining_due, completion_map = query_anki_revlog(mw.col, cfg)
+    summary = compute_strict_summary(
+        rows,
+        today_iso,
+        cfg,
+        remaining_due_today=remaining_due,
+        completion_map=completion_map,
+    )
+    content.stats += _render_widget_html(summary, cfg, remaining_due_today=remaining_due)
+
+
+def on_overview_will_render_content(overview: Any, content: Any) -> None:
+    if not mw.col:
+        return
+
+    cfg = _get_config()
+    if not bool(cfg.get("show_in_deck_overview", True)):
+        return
+
+    current_deck = mw.col.decks.current()
+    deck_name = str(current_deck.get("name", "")) if isinstance(current_deck, dict) else ""
+    if not deck_name:
+        return
+
+    rows, today_iso, remaining_due, completion_map = query_anki_revlog(
+        mw.col, cfg, target_deck_name=deck_name
+    )
+    summary = compute_strict_summary(
+        rows,
+        today_iso,
+        cfg,
+        remaining_due_today=remaining_due,
+        completion_map=completion_map,
+    )
+    content.table += _render_widget_html(summary, cfg, remaining_due_today=remaining_due)
+
+
+def _snapshot_completion_state() -> None:
+    try:
+        if not mw.col:
+            return
+        cfg = _get_config()
+        query_anki_revlog(mw.col, cfg)
+        if bool(cfg.get("show_in_deck_overview", True)):
+            current_deck = mw.col.decks.current()
+            deck_name = str(current_deck.get("name", "")) if isinstance(current_deck, dict) else ""
+            if deck_name:
+                query_anki_revlog(mw.col, cfg, target_deck_name=deck_name)
+    except Exception:
+        pass
 
 
 def open_settings() -> None:
@@ -1406,6 +1709,8 @@ def open_settings() -> None:
         mw.addonManager.writeConfig(__name__, dlg.updated_config(cfg))
         if mw.state == "deckBrowser":
             mw.deckBrowser.refresh()
+        elif mw.state == "overview":
+            mw.overview.refresh()
 
 
 def _on_js_message(handled: tuple, message: str, context: Any):
@@ -1417,6 +1722,9 @@ def _on_js_message(handled: tuple, message: str, context: Any):
 
 def _init_addon() -> None:
     gui_hooks.deck_browser_will_render_content.append(on_deck_browser_will_render_content)
+    gui_hooks.overview_will_render_content.append(on_overview_will_render_content)
+    gui_hooks.reviewer_will_end.append(_snapshot_completion_state)
+    gui_hooks.profile_will_close.append(_snapshot_completion_state)
     gui_hooks.webview_did_receive_js_message.append(_on_js_message)
     action = QAction("Stricter Review Heatmap Settings...", mw)
     action.triggered.connect(open_settings)

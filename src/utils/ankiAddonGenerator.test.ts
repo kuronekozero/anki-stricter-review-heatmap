@@ -15,38 +15,51 @@ test('generateAddonFiles packages Stricter Review Heatmap with complete rename a
     'manifest.json',
   ]);
 
-  assert.equal(ADDON_VERSION, '1.0.0');
+  assert.equal(ADDON_VERSION, '1.1.0');
 
   const manifestFile = files.find((f) => f.name === 'manifest.json')!;
   const manifest = JSON.parse(manifestFile.content);
   assert.equal(manifest.package, 'stricter_review_heatmap');
   assert.equal(manifest.name, 'Stricter Review Heatmap');
-  assert.equal(manifest.human_version, '1.0.0');
+  assert.equal(manifest.human_version, '1.1.0');
   assert.equal(manifest.min_point_version, 50);
 
   const configFile = files.find((f) => f.name === 'config.json')!;
   const parsedCfg = JSON.parse(configFile.content);
+  assert.equal(parsedCfg.require_all_cards_finished, false);
   assert.equal(parsedCfg.min_cards, 100);
   assert.equal(parsedCfg.min_minutes, 30);
   assert.equal(parsedCfg.rule_mode, 'and');
   assert.deepEqual(parsedCfg.excluded_deck_names, []);
   assert.equal(parsedCfg.calendar_view, 'continuous');
+  assert.equal(parsedCfg.show_in_deck_overview, true);
+  assert.equal(parsedCfg.color_palette, 'emerald');
+  assert.equal(parsedCfg.custom_colors.level4, '#064e3b');
   assert.equal(parsedCfg.placement, undefined);
   assert.equal(parsedCfg.custom_colors.missed, '#d0d0d0');
 
   const configMd = files.find((f) => f.name === 'config.md')!;
-  assert.ok(configMd.content.includes('# Stricter Review Heatmap (1.0.0)'));
+  assert.ok(configMd.content.includes('# Stricter Review Heatmap (1.1.0)'));
+  assert.ok(configMd.content.includes('MIT License'));
+  assert.ok(configMd.content.includes('https://github.com/kuronekozero/anki-stricter-review-heatmap'));
   assert.ok(configMd.content.includes('Tools -> Stricter Review Heatmap Settings...'));
 
   const enginePy = files.find((f) => f.name === 'streak_engine.py')!;
   assert.ok(enginePy.content.includes('"missed": "#d0d0d0"'));
   assert.ok(enginePy.content.includes('LEGACY_PALE_MISSED'));
+  assert.ok(enginePy.content.includes('BUILTIN_THEMES["emerald"]'));
+  assert.ok(enginePy.content.includes('require_all_cards_finished'));
+  assert.ok(enginePy.content.includes('get_remaining_due_today'));
+  assert.ok(enginePy.content.includes('_subtree_due_excluding'));
 
   const initPy = files.find((f) => f.name === '__init__.py')!;
   assert.ok(initPy.content.includes('from .settings_dialog import StricterReviewHeatmapSettingsDialog'));
   assert.ok(initPy.content.includes('stricter-review-heatmap-root'));
   assert.ok(initPy.content.includes('stricter_review_heatmap_open_settings'));
   assert.ok(initPy.content.includes('Stricter Review Heatmap Settings...'));
+  assert.ok(initPy.content.includes('overview_will_render_content'));
+  assert.ok(initPy.content.includes('on_overview_will_render_content'));
+  assert.ok(initPy.content.includes('mw.overview.refresh()'));
   assert.ok(initPy.content.includes('srh-tooltip'));
   assert.ok(initPy.content.includes('setTimeout(() => showTip(el, day), 180)'));
   assert.ok(!initPy.content.includes('Daily average:'));
@@ -62,11 +75,15 @@ test('generateAddonFiles packages Stricter Review Heatmap with complete rename a
   const dialogPy = files.find((f) => f.name === 'settings_dialog.py')!;
   assert.ok(dialogPy.content.includes('class StricterReviewHeatmapSettingsDialog(QDialog):'));
   assert.ok(dialogPy.content.includes('self.setWindowTitle("Stricter Review Heatmap Settings")'));
+  assert.ok(dialogPy.content.includes('Count day only after every single card is finished'));
+  assert.ok(dialogPy.content.includes('Show heatmap in deck overview (tracks selected deck)'));
   assert.ok(dialogPy.content.includes('Exclude decks from main heatmap'));
   assert.ok(dialogPy.content.includes('Colors && Grade'));
   assert.ok(dialogPy.content.includes('min-width: 0px;'));
-  assert.ok(dialogPy.content.includes('QGroupBox("Version")'));
-  assert.ok(dialogPy.content.includes('QLabel("v1.0.0")'));
+  assert.ok(dialogPy.content.includes('QGroupBox("About")'));
+  assert.ok(dialogPy.content.includes('QLabel("v1.1.0")'));
+  assert.ok(dialogPy.content.includes('License: MIT'));
+  assert.ok(dialogPy.content.includes('https://github.com/kuronekozero/anki-stricter-review-heatmap'));
   assert.ok(dialogPy.content.includes('RestoreDefaults'));
   assert.ok(dialogPy.content.includes('Show heatmap as monthly blocks'));
   assert.ok(!dialogPy.content.includes('Screen placement'));
