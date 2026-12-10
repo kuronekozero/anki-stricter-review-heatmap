@@ -5,7 +5,7 @@ export interface AddonPackageFile {
   description: string;
 }
 
-export const ADDON_VERSION = '1.1.0';
+export const ADDON_VERSION = '1.2.0';
 
 export function generateAddonFiles(): AddonPackageFile[] {
   const manifestJson = JSON.stringify(
@@ -34,7 +34,6 @@ export function generateAddonFiles(): AddonPackageFile[] {
       min_retention_pct: 85,
       enable_new_cards: false,
       require_new_cards: 10,
-      rollover_hour: 4,
       excluded_deck_names: [],
       calendar_view: 'continuous',
       show_in_deck_overview: true,
@@ -59,6 +58,7 @@ export function generateAddonFiles(): AddonPackageFile[] {
   const configMd = `# Stricter Review Heatmap (${ADDON_VERSION})
 
 Strict daily goals for your Anki streak (finish all remaining cards today, minimum cards, study minutes, accuracy, and new cards).
+Day rollover automatically follows your Anki **Preferences -> Review -> Next day starts at** setting.
 Supports deck exclusion, deck overview heatmap, continuous or 9-month blocks view, smooth transitions, custom color themes (Emerald default), and Restore Defaults.
 Click the Settings icon on the top-right of the heatmap or open **Tools -> Stricter Review Heatmap Settings...**.
 Source code (MIT License): https://github.com/kuronekozero/anki-stricter-review-heatmap
@@ -516,14 +516,53 @@ def update_completion_state(
     return {str(k): bool(v) for k, v in days_map.items()}
 
 
+def get_anki_rollover_hour(col: Any) -> int:
+    if col is not None:
+        try:
+            if hasattr(col, "get_preferences"):
+                prefs = col.get_preferences()
+                sched = getattr(prefs, "scheduling", None)
+                roll = getattr(sched, "rollover", None)
+                if roll is not None and not isinstance(roll, bool):
+                    return int(roll) % 24
+        except Exception:
+            pass
+
+        try:
+            if hasattr(col, "get_config"):
+                roll = col.get_config("rollover")
+                if roll is not None and not isinstance(roll, bool):
+                    return int(roll) % 24
+        except Exception:
+            pass
+
+        try:
+            conf = getattr(col, "conf", None)
+            if isinstance(conf, dict) and "rollover" in conf:
+                roll = conf.get("rollover")
+                if roll is not None and not isinstance(roll, bool):
+                    return int(roll) % 24
+        except Exception:
+            pass
+
+        try:
+            sched = getattr(col, "sched", None)
+            day_cutoff = getattr(sched, "day_cutoff", None)
+            if day_cutoff is not None and not isinstance(day_cutoff, bool):
+                return dt.datetime.fromtimestamp(int(day_cutoff)).hour % 24
+        except Exception:
+            pass
+
+    return 4
+
+
 def query_anki_revlog(
     col: Any,
     config: Dict[str, Any],
     target_deck_name: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], str, Optional[int], Dict[str, bool]]:
-    rollover = int(config.get("rollover_hour", 4) or 4)
-    shift_seconds = rollover * 3600
-    today_dt = dt.datetime.now() - dt.timedelta(seconds=shift_seconds)
+    rollover = get_anki_rollover_hour(col)
+    today_dt = dt.datetime.now() - dt.timedelta(hours=rollover)
     today_iso = today_dt.strftime("%Y-%m-%d")
     current_year = today_dt.year
 
@@ -547,7 +586,7 @@ def query_anki_revlog(
 
     sql = f"""
         SELECT
-            date((r.id / 1000) - {shift_seconds}, 'unixepoch', 'localtime') AS study_day,
+            date(r.id / 1000, 'unixepoch', 'localtime', '-{rollover} hours') AS study_day,
             COUNT(*) AS cards,
             ROUND(SUM(r.time) / 60000.0, 2) AS minutes,
             ROUND(100.0 * SUM(CASE WHEN r.ease > 1 THEN 1 ELSE 0 END) / COUNT(*), 1) AS retention_pct,
@@ -981,7 +1020,7 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
         excluded = [
             self.excluded_list.item(i).text() for i in range(self.excluded_list.count())
         ]
-        return {
+        out = {
             **base_cfg,
             "require_all_cards_finished": self.require_all_finished.isChecked(),
             "enable_min_cards": self.enable_cards.isChecked(),
@@ -1004,6 +1043,8 @@ class StricterReviewHeatmapSettingsDialog(QDialog):
             "missed_day_style": self.missed_style.currentData(),
             "show_today_quota_inline": self.show_today_inline.isChecked(),
         }
+        out.pop("rollover_hour", None)
+        return out
 `;
 
   const initPy = `from __future__ import annotations
@@ -1720,12 +1761,25 @@ def _on_js_message(handled: tuple, message: str, context: Any):
     return handled
 
 
+def _on_preferences_did_update(*args: Any, **kwargs: Any) -> None:
+    try:
+        if mw.state == "deckBrowser":
+            mw.deckBrowser.refresh()
+        elif mw.state == "overview":
+            mw.overview.refresh()
+    except Exception:
+        pass
+
+
 def _init_addon() -> None:
     gui_hooks.deck_browser_will_render_content.append(on_deck_browser_will_render_content)
     gui_hooks.overview_will_render_content.append(on_overview_will_render_content)
     gui_hooks.reviewer_will_end.append(_snapshot_completion_state)
     gui_hooks.profile_will_close.append(_snapshot_completion_state)
     gui_hooks.webview_did_receive_js_message.append(_on_js_message)
+    pref_hook = getattr(gui_hooks, "preferences_did_update", None)
+    if pref_hook is not None:
+        pref_hook.append(_on_preferences_did_update)
     action = QAction("Stricter Review Heatmap Settings...", mw)
     action.triggered.connect(open_settings)
     mw.form.menuTools.addAction(action)

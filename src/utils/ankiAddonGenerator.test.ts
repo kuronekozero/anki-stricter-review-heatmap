@@ -15,13 +15,13 @@ test('generateAddonFiles packages Stricter Review Heatmap with complete rename a
     'manifest.json',
   ]);
 
-  assert.equal(ADDON_VERSION, '1.1.0');
+  assert.equal(ADDON_VERSION, '1.2.0');
 
   const manifestFile = files.find((f) => f.name === 'manifest.json')!;
   const manifest = JSON.parse(manifestFile.content);
   assert.equal(manifest.package, 'stricter_review_heatmap');
   assert.equal(manifest.name, 'Stricter Review Heatmap');
-  assert.equal(manifest.human_version, '1.1.0');
+  assert.equal(manifest.human_version, '1.2.0');
   assert.equal(manifest.min_point_version, 50);
 
   const configFile = files.find((f) => f.name === 'config.json')!;
@@ -36,10 +36,12 @@ test('generateAddonFiles packages Stricter Review Heatmap with complete rename a
   assert.equal(parsedCfg.color_palette, 'emerald');
   assert.equal(parsedCfg.custom_colors.level4, '#064e3b');
   assert.equal(parsedCfg.placement, undefined);
+  assert.equal(parsedCfg.rollover_hour, undefined);
   assert.equal(parsedCfg.custom_colors.missed, '#d0d0d0');
 
   const configMd = files.find((f) => f.name === 'config.md')!;
-  assert.ok(configMd.content.includes('# Stricter Review Heatmap (1.1.0)'));
+  assert.ok(configMd.content.includes('# Stricter Review Heatmap (1.2.0)'));
+  assert.ok(configMd.content.includes('Preferences -> Review -> Next day starts at'));
   assert.ok(configMd.content.includes('MIT License'));
   assert.ok(configMd.content.includes('https://github.com/kuronekozero/anki-stricter-review-heatmap'));
   assert.ok(configMd.content.includes('Tools -> Stricter Review Heatmap Settings...'));
@@ -51,6 +53,8 @@ test('generateAddonFiles packages Stricter Review Heatmap with complete rename a
   assert.ok(enginePy.content.includes('require_all_cards_finished'));
   assert.ok(enginePy.content.includes('get_remaining_due_today'));
   assert.ok(enginePy.content.includes('_subtree_due_excluding'));
+  assert.ok(enginePy.content.includes('def get_anki_rollover_hour(col: Any) -> int:'));
+  assert.ok(enginePy.content.includes("'-{rollover} hours'"));
 
   const initPy = files.find((f) => f.name === '__init__.py')!;
   assert.ok(initPy.content.includes('from .settings_dialog import StricterReviewHeatmapSettingsDialog'));
@@ -59,6 +63,7 @@ test('generateAddonFiles packages Stricter Review Heatmap with complete rename a
   assert.ok(initPy.content.includes('Stricter Review Heatmap Settings...'));
   assert.ok(initPy.content.includes('overview_will_render_content'));
   assert.ok(initPy.content.includes('on_overview_will_render_content'));
+  assert.ok(initPy.content.includes('preferences_did_update'));
   assert.ok(initPy.content.includes('mw.overview.refresh()'));
   assert.ok(initPy.content.includes('srh-tooltip'));
   assert.ok(initPy.content.includes('setTimeout(() => showTip(el, day), 180)'));
@@ -81,7 +86,7 @@ test('generateAddonFiles packages Stricter Review Heatmap with complete rename a
   assert.ok(dialogPy.content.includes('Colors && Grade'));
   assert.ok(dialogPy.content.includes('min-width: 0px;'));
   assert.ok(dialogPy.content.includes('QGroupBox("About")'));
-  assert.ok(dialogPy.content.includes('QLabel("v1.1.0")'));
+  assert.ok(dialogPy.content.includes('QLabel("v1.2.0")'));
   assert.ok(dialogPy.content.includes('License: MIT'));
   assert.ok(dialogPy.content.includes('https://github.com/kuronekozero/anki-stricter-review-heatmap'));
   assert.ok(dialogPy.content.includes('RestoreDefaults'));
